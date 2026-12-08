@@ -1,0 +1,207 @@
+#![no_std]
+#![no_main]
+
+mod mm;
+mod serial;
+mod timer;
+
+use core::fmt::Write;
+use core::panic::PanicInfo;
+use core::slice;
+use core::str;
+use mm::{align_up, BitmapPageAllocator, EarlyAllocator, PAGE_SIZE};
+use serial::{print_boot_banner, SerialPort, DEFAULT_UART_BASE};
+use timer::ArmTimer;
+
+extern "C" {
+    static __kernel_end: u8;
+
+    fn init_exception_vectors();
+    fn lavender_hal_device_name() -> *const u8;
+    fn lavender_hal_device_arch() -> *const u8;
+    fn lavender_hal_device_name_len() -> usize;
+    fn lavender_hal_device_arch_len() -> usize;
+}
+
+fn c_bytes_to_str<'a>(ptr: *const u8, len: usize) -> &'a str {
+    if ptr.is_null() || len == 0 {
+        return "unknown";
+    }
+    unsafe {
+        let bytes = slice::from_raw_parts(ptr, len);
+        str::from_utf8(bytes).unwrap_or("invalid-utf8")
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn kernel_main() -> ! {
+    print_boot_banner();
+
+    unsafe {
+        init_exception_vectors();
+    }
+
+    let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+
+    let device_name = unsafe {
+        c_bytes_to_str(lavender_hal_device_name(), lavender_hal_device_name_len())
+    };
+    let device_arch = unsafe {
+        c_bytes_to_str(lavender_hal_device_arch(), lavender_hal_device_arch_len())
+    };
+    let _ = writeln!(
+        uart,
+        "[hal_cpp] Dispositivo: {} | Arquitectura: {}",
+        device_name,
+        device_arch
+    );
+
+    let kernel_end_addr = unsafe { &__kernel_end as *const u8 as usize };
+
+    // Rango de ejemplo para memoria temprana tras el final del kernel
+    let mut allocator = EarlyAllocator::new(kernel_end_addr, kernel_end_addr + (16 * 1024 * 1024));
+
+    if let Some(page_addr) = allocator.alloc_pages(2) {
+        let _ = writeln!(
+            uart,
+            "[mm] Reservadas 2 páginas ({} bytes) en 0x{:x}",
+            2 * PAGE_SIZE,
+            page_addr
+        );
+    } else {
+        let _ = writeln!(uart, "[mm] Error al reservar páginas iniciales.");
+    }
+
+    // Asignador por bitmap en el bloque siguiente de memoria
+    let pool_start = align_up(kernel_end_addr + (16 * 1024 * 1024), PAGE_SIZE);
+    let pool_end = pool_start + (8 * 1024 * 1024);
+
+    if let Some(mut bmp_alloc) = unsafe { BitmapPageAllocator::new(pool_start, pool_end) } {
+        let p1 = bmp_alloc.alloc_pages(4);
+        let _ = writeln!(
+            uart,
+            "[mm-bmp] Reservadas 4 páginas en {:?} | Libres: {}/{} | Usadas: {}",
+            p1,
+            bmp_alloc.free_pages_count(),
+            bmp_alloc.total_pages(),
+            bmp_alloc.used_pages_count()
+        );
+
+        if let Some(addr) = p1 {
+            let freed = bmp_alloc.free_pages(addr, 4);
+            let _ = writeln!(
+                uart,
+                "[mm-bmp] Liberadas 4 páginas ({}) | Libres ahora: {}/{}",
+                freed,
+                bmp_alloc.free_pages_count(),
+                bmp_alloc.total_pages()
+            );
+        }
+    } else {
+        let _ = writeln!(uart, "[mm-bmp] Error al inicializar BitmapPageAllocator.");
+    }
+
+    // Temporizador ARM genérico EL1
+    let arm_timer = ArmTimer::new();
+    let _ = writeln!(
+        uart,
+        "[timer] CNTFRQ_EL0={} Hz | CNT={}",
+        arm_timer.freq_hz(),
+        ArmTimer::read_counter()
+    );
+    arm_timer.set_interval_ms(50, false);
+    let _ = writeln!(
+        uart,
+        "[timer] Intervalo 50 ms programado | Expirado={}",
+        arm_timer.is_expired()
+    );
+
+    loop {
+        unsafe {
+            core::arch::asm!("wfe", options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
+    let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+    let label = match kind {
+        1 | 11 | 21 | 31 => "SYNC",
+        2 | 12 | 22 | 32 => "IRQ",
+        3 | 13 | 23 | 33 => "FIQ",
+        4 | 14 | 24 | 34 => "SERROR",
+        _ => "UNKNOWN",
+    };
+
+    let _ = writeln!(
+        uart,
+        "[exc] {} (code={}) ESR_EL1=0x{:x} ELR_EL1=0x{:x}",
+        label,
+        kind,
+        esr,
+        elr
+    );
+
+    if label == "SYNC" || label == "SERROR" {
+        loop {
+            unsafe {
+                core::arch::asm!("wfe", options(nomem, nostack, preserves_flags));
+            }
+        }
+    }
+}
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+    let _ = writeln!(uart, "[PANIC] {}", info);
+    loop {
+        unsafe {
+            core::arch::asm!("wfe", options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    let mut i = 0;
+    while i < n {
+        *dest.add(i) = *src.add(i);
+        i += 1;
+    }
+    dest
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn memset(s: *mut u8, c: i32, n: usize) -> *mut u8 {
+    let byte = c as u8;
+    let mut i = 0;
+    while i < n {
+        *s.add(i) = byte;
+        i += 1;
+    }
+    s
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
+    let mut i = 0;
+    while i < n {
+        let a = *s1.add(i);
+        let b = *s2.add(i);
+        if a != b {
+            return (a as i32) - (b as i32);
+        }
+        i += 1;
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
+    memcmp(s1, s2, n)
+}
+
+#[no_mangle]
+pub extern "C" fn rust_eh_personality() {}

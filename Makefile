@@ -1,20 +1,25 @@
 # ==========================================
-# Makefile Maestro - CustomKernel Lavender
+# Makefile Maestro - CustomKernel_Lavender
 # ==========================================
 
-VERSION = 4
-PATCHLEVEL = 4
-SUBLEVEL = 153
-EXTRAVERSION = -custom-lavender
+TARGET ?= lavender_sdm660
+-include targets/$(TARGET).mk
 
-# Definir herramientas de compilación base para ARM64
-CROSS_COMPILE ?= aarch64-linux-gnu-
-HOSTCC  = gcc
-HOSTCXX = g++
+.PHONY: all check build clean audit run
 
-export VERSION PATCHLEVEL SUBLEVEL EXTRAVERSION CROSS_COMPILE HOSTCC HOSTCXX
+all: build
 
-# Regla principal por defecto
-all:
-	@echo "Construyendo base del kernel para Redmi Note 7 (Lavender)..."
-	@echo "Arquitectura objetivo: arm64 (SDM660)"
+check:
+	@bash scripts/check_env.sh
+
+build:
+	@bash scripts/build.sh
+
+clean:
+	@bash scripts/clean.sh
+
+audit:
+	@bash scripts/audit.sh
+
+run: build
+	@qemu-system-aarch64 -M virt -cpu cortex-a53 -nographic -kernel build/kernel.elf
