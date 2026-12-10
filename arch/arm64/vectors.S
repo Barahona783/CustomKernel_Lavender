@@ -40,9 +40,9 @@ vectors:
     VENTRY unhandled_fiq_lower32
     VENTRY unhandled_serror_lower32
 
-/* Guarda registros básicos y llama a arm64_exception_handler(kind, esr, elr) */
+/* Guarda registros GPR y estado EL1, y llama a arm64_exception_handler(kind, esr, elr) */
 .macro EXCEPTION_ENTRY kind
-    sub sp, sp, #256
+    sub sp, sp, #272
     stp x0,  x1,  [sp, #0]
     stp x2,  x3,  [sp, #16]
     stp x4,  x5,  [sp, #32]
@@ -60,10 +60,18 @@ vectors:
     stp x28, x29, [sp, #224]
     str x30, [sp, #240]
 
+    mrs x9,  elr_el1
+    mrs x10, spsr_el1
+    stp x9,  x10, [sp, #248]
+
     mov x0, #\kind
     mrs x1, esr_el1
-    mrs x2, elr_el1
+    mov x2, x9
     bl arm64_exception_handler
+
+    ldp x9,  x10, [sp, #248]
+    msr elr_el1,  x9
+    msr spsr_el1, x10
 
     ldr x30, [sp, #240]
     ldp x28, x29, [sp, #224]
@@ -81,7 +89,7 @@ vectors:
     ldp x4,  x5,  [sp, #32]
     ldp x2,  x3,  [sp, #16]
     ldp x0,  x1,  [sp, #0]
-    add sp, sp, #256
+    add sp, sp, #272
     eret
 .endm
 
@@ -159,6 +167,7 @@ init_exception_vectors:
     /* Inicializar SP_EL1 con el SP actual */
     mov x0, sp
     msr sp_el1, x0
+    isb
 
 .Lset_vbar_el1:
     ldr x0, =vectors

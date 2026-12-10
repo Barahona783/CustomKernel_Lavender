@@ -3,6 +3,14 @@ use core::fmt::{self, Write};
 /// Dirección base por defecto para pruebas UART en ARM64 (ajustable según plataforma).
 pub const DEFAULT_UART_BASE: usize = 0x0900_0000;
 
+/// Offsets estándar para UART tipo PL011.
+const UART_DR_OFFSET: usize = 0x00;
+const UART_FR_OFFSET: usize = 0x18;
+
+/// Banderas en UARTFR.
+const UART_FR_RXFE: u32 = 1 << 4; // Receive FIFO Empty
+const UART_FR_TXFF: u32 = 1 << 5; // Transmit FIFO Full
+
 pub struct SerialPort {
     base_addr: usize,
 }
@@ -12,9 +20,22 @@ impl SerialPort {
         Self { base_addr }
     }
 
+    #[allow(dead_code)]
+    pub const fn base_addr(&self) -> usize {
+        self.base_addr
+    }
+
+    fn read_flags(&self) -> u32 {
+        let fr = (self.base_addr + UART_FR_OFFSET) as *const u32;
+        unsafe { core::ptr::read_volatile(fr) }
+    }
+
     pub fn write_byte(&self, byte: u8) {
-        let dr = self.base_addr as *mut u8;
+        let dr = (self.base_addr + UART_DR_OFFSET) as *mut u8;
         unsafe {
+            while (self.read_flags() & UART_FR_TXFF) != 0 {
+                core::hint::spin_loop();
+            }
             core::ptr::write_volatile(dr, byte);
         }
     }
@@ -25,6 +46,27 @@ impl SerialPort {
                 self.write_byte(b'\r');
             }
             self.write_byte(b);
+        }
+    }
+
+    /// Intenta leer un byte disponible sin bloquear; devuelve `None` si la FIFO RX está vacía.
+    #[allow(dead_code)]
+    pub fn try_read_byte(&self) -> Option<u8> {
+        if (self.read_flags() & UART_FR_RXFE) != 0 {
+            return None;
+        }
+        let dr = (self.base_addr + UART_DR_OFFSET) as *const u8;
+        Some(unsafe { core::ptr::read_volatile(dr) })
+    }
+
+    /// Lee un byte esperando a que haya datos disponibles en la FIFO RX.
+    #[allow(dead_code)]
+    pub fn read_byte_blocking(&self) -> u8 {
+        loop {
+            if let Some(b) = self.try_read_byte() {
+                return b;
+            }
+            core::hint::spin_loop();
         }
     }
 }

@@ -1,7 +1,9 @@
 #![no_std]
 #![no_main]
 
+mod gic;
 mod mm;
+mod mmu;
 mod serial;
 mod timer;
 
@@ -9,9 +11,18 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::slice;
 use core::str;
-use mm::{align_up, BitmapPageAllocator, EarlyAllocator, PAGE_SIZE};
+use core::sync::atomic::{AtomicU64, Ordering};
+use gic::{unmask_el1_irq, GicController, GICV2_CPU_BASE, GICV2_DIST_BASE, TIMER_PHYS_EL1_IRQ};
+use mm::{align_up, BitmapPageAllocator, EarlyAllocator, KernelHeap, PAGE_SIZE};
+use mmu::{page_size, MmuController};
 use serial::{print_boot_banner, SerialPort, DEFAULT_UART_BASE};
 use timer::ArmTimer;
+
+const DEVICE_MMIO_START: usize = 0x0800_0000;
+const DEVICE_MMIO_END: usize = 0x0A00_0000;
+
+static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
+static GIC: GicController = GicController::new_v2(GICV2_DIST_BASE, GICV2_CPU_BASE);
 
 extern "C" {
     static __kernel_end: u8;
@@ -21,6 +32,10 @@ extern "C" {
     fn lavender_hal_device_arch() -> *const u8;
     fn lavender_hal_device_name_len() -> usize;
     fn lavender_hal_device_arch_len() -> usize;
+
+    fn lavender_hal_page_size() -> usize;
+    fn lavender_hal_align_up(addr: usize, align: usize) -> usize;
+    fn lavender_hal_is_aligned(addr: usize, align: usize) -> i32;
 }
 
 fn c_bytes_to_str<'a>(ptr: *const u8, len: usize) -> &'a str {
@@ -31,6 +46,21 @@ fn c_bytes_to_str<'a>(ptr: *const u8, len: usize) -> &'a str {
         let bytes = slice::from_raw_parts(ptr, len);
         str::from_utf8(bytes).unwrap_or("invalid-utf8")
     }
+}
+
+fn decode_esr_ec(esr: u64) -> (u64, u64, &'static str) {
+    let ec = (esr >> 26) & 0x3f;
+    let iss = esr & 0x01ff_ffff;
+    let reason = match ec {
+        0x00 => "Unknown/Illegal",
+        0x21 => "Instruction Abort (EL1)",
+        0x22 => "PC Alignment Fault",
+        0x25 => "Data Abort (EL1)",
+        0x26 => "SP Alignment Fault",
+        0x3c => "BRK Instruction",
+        _ => "Other EC",
+    };
+    (ec, iss, reason)
 }
 
 #[no_mangle]
@@ -57,6 +87,18 @@ pub extern "C" fn kernel_main() -> ! {
     );
 
     let kernel_end_addr = unsafe { &__kernel_end as *const u8 as usize };
+
+    let cpp_page_sz = unsafe { lavender_hal_page_size() };
+    let aligned_demo = unsafe { lavender_hal_align_up(kernel_end_addr, cpp_page_sz) };
+    let is_al = unsafe { lavender_hal_is_aligned(aligned_demo, cpp_page_sz) };
+    let _ = writeln!(
+        uart,
+        "[hal_cpp] PageSz={} | align_up(0x{:x})=0x{:x} | aligned={}",
+        cpp_page_sz,
+        kernel_end_addr,
+        aligned_demo,
+        is_al
+    );
 
     // Rango de ejemplo para memoria temprana tras el final del kernel
     let mut allocator = EarlyAllocator::new(kernel_end_addr, kernel_end_addr + (16 * 1024 * 1024));
@@ -97,11 +139,57 @@ pub extern "C" fn kernel_main() -> ! {
                 bmp_alloc.total_pages()
             );
         }
+
+        // Heap de bloques pequeños respaldado por BitmapPageAllocator
+        let mut heap = KernelHeap::new();
+        let b1 = heap.alloc_bytes(&mut bmp_alloc, 128, 16);
+        let b2 = heap.alloc_bytes(&mut bmp_alloc, 512, 16);
+        let _ = writeln!(
+            uart,
+            "[heap] b1={:?}, b2={:?} | usados={} B | paginas_heap={}",
+            b1,
+            b2,
+            heap.used_bytes(),
+            heap.allocated_pages_count()
+        );
+        heap.reset(&mut bmp_alloc);
+        let _ = writeln!(
+            uart,
+            "[heap] Reset aplicado | Libres ahora: {}/{}",
+            bmp_alloc.free_pages_count(),
+            bmp_alloc.total_pages()
+        );
+
+        // MMU ARM64: mapeo de identidad en bloques de 2 MB
+        let mut mmu = MmuController::new();
+        match unsafe {
+            mmu.init_identity_2mb(
+                &mut bmp_alloc,
+                512 * 1024 * 1024,
+                DEVICE_MMIO_START,
+                DEVICE_MMIO_END,
+            )
+        } {
+            Ok(()) => {
+                let _ = writeln!(
+                    uart,
+                    "[mmu] Activa={} | PGD=0x{:x} | PageSz={} | Libres={}/{}",
+                    mmu.is_active(),
+                    mmu.pgd_address(),
+                    page_size(),
+                    bmp_alloc.free_pages_count(),
+                    bmp_alloc.total_pages()
+                );
+            }
+            Err(msg) => {
+                let _ = writeln!(uart, "[mmu] Error: {}", msg);
+            }
+        }
     } else {
         let _ = writeln!(uart, "[mm-bmp] Error al inicializar BitmapPageAllocator.");
     }
 
-    // Temporizador ARM genérico EL1
+    // Temporizador ARM genérico EL1 + GIC (IRQ 30)
     let arm_timer = ArmTimer::new();
     let _ = writeln!(
         uart,
@@ -109,12 +197,23 @@ pub extern "C" fn kernel_main() -> ! {
         arm_timer.freq_hz(),
         ArmTimer::read_counter()
     );
-    arm_timer.set_interval_ms(50, false);
+    unsafe {
+        GIC.init();
+        GIC.enable_irq(TIMER_PHYS_EL1_IRQ);
+        unmask_el1_irq();
+    }
+    arm_timer.set_interval_ms(50, true);
     let _ = writeln!(
         uart,
-        "[timer] Intervalo 50 ms programado | Expirado={}",
-        arm_timer.is_expired()
+        "[timer] Intervalo periódico 50 ms habilitado (GIC IRQ {})",
+        TIMER_PHYS_EL1_IRQ
     );
+
+    // Prueba controlada de excepción síncrona (comenta estas líneas si quieres arranque limpio)
+    let _ = writeln!(uart, "[exc-test] Disparando BRK #0 controlado...");
+    unsafe {
+        core::arch::asm!("brk #0", options(nomem, nostack));
+    }
 
     loop {
         unsafe {
@@ -134,12 +233,33 @@ pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
         _ => "UNKNOWN",
     };
 
+    if label == "IRQ" {
+        unsafe {
+            let irq = GIC.ack_irq();
+            if irq == TIMER_PHYS_EL1_IRQ {
+                let arm_timer = ArmTimer::new();
+                arm_timer.reload_ms(50);
+                let ticks = TIMER_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+                let _ = writeln!(uart, "[irq] Tick #{} atendido (IRQ {})", ticks, irq);
+            } else {
+                let _ = writeln!(uart, "[irq] IRQ {} recibida", irq);
+            }
+            GIC.end_irq(irq);
+        }
+        return;
+    }
+
+    let (ec, iss, reason) = decode_esr_ec(esr);
+
     let _ = writeln!(
         uart,
-        "[exc] {} (code={}) ESR_EL1=0x{:x} ELR_EL1=0x{:x}",
+        "[exc] {} (code={}) ESR_EL1=0x{:x} [EC=0x{:x} ({}) ISS=0x{:x}] ELR_EL1=0x{:x}",
         label,
         kind,
         esr,
+        ec,
+        reason,
+        iss,
         elr
     );
 

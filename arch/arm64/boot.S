@@ -1,4 +1,4 @@
-.section ".text.boot"
+.section ".text.boot", "ax"
 .global _start
 
 _start:
@@ -27,7 +27,7 @@ _start:
     wfe
     b .halt_loop
 
-.section ".bss"
+.section ".bss", "aw", %nobits
 .align 16
 __stack_bottom:
     .skip 0x4000       /* 16 KB de pila inicial */

@@ -63,7 +63,13 @@ impl ArmTimer {
         self.set_interval_ticks(ticks.max(1), unmask_irq);
     }
 
+    /// Reprograma el intervalo en ms manteniendo la interrupción habilitada (IMASK = 0).
+    pub fn reload_ms(&self, ms: u64) {
+        self.set_interval_ms(ms, true);
+    }
+
     /// Indica si el temporizador ha alcanzado cero (bit ISTATUS = bit 2 de CNTP_CTL_EL0).
+    #[allow(dead_code)]
     pub fn is_expired(&self) -> bool {
         let ctl: u64;
         unsafe {
@@ -76,6 +82,7 @@ impl ArmTimer {
         (ctl & (1 << 2)) != 0
     }
 
+    #[allow(dead_code)]
     pub fn disable(&self) {
         unsafe {
             core::arch::asm!(

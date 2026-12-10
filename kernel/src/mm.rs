@@ -145,7 +145,7 @@ impl BitmapPageAllocator {
                     if run == count {
                         return self.mark_range_used(idx, count);
                     }
-                    idx += run + 1;
+                    idx += run;
                 } else {
                     idx += 1;
                 }
@@ -195,5 +195,82 @@ impl BitmapPageAllocator {
 
     pub fn used_pages_count(&self) -> usize {
         self.total_pages.saturating_sub(self.free_pages)
+    }
+}
+
+pub struct KernelHeap {
+    current_start: usize,
+    current_ptr: usize,
+    current_end: usize,
+    allocated_pages: usize,
+}
+
+impl KernelHeap {
+    pub const fn new() -> Self {
+        Self {
+            current_start: 0,
+            current_ptr: 0,
+            current_end: 0,
+            allocated_pages: 0,
+        }
+    }
+
+    pub fn alloc_bytes(
+        &mut self,
+        page_alloc: &mut BitmapPageAllocator,
+        size: usize,
+        align: usize,
+    ) -> Option<usize> {
+        if size == 0 {
+            return None;
+        }
+        let effective_align = if align == 0 { 1 } else { align };
+        let aligned_ptr = align_up(self.current_ptr, effective_align);
+        let next_ptr = aligned_ptr.checked_add(size)?;
+
+        if next_ptr <= self.current_end {
+            self.current_ptr = next_ptr;
+            return Some(aligned_ptr);
+        }
+
+        let needed_bytes = align_up(size, PAGE_SIZE);
+        let pages_needed = (needed_bytes / PAGE_SIZE).max(1);
+        let slab_addr = page_alloc.alloc_pages(pages_needed)?;
+
+        self.current_start = slab_addr;
+        self.current_ptr = slab_addr;
+        self.current_end = slab_addr.checked_add(pages_needed.checked_mul(PAGE_SIZE)?)?;
+        self.allocated_pages = self.allocated_pages.saturating_add(pages_needed);
+
+        let first_aligned = align_up(self.current_ptr, effective_align);
+        let after_alloc = first_aligned.checked_add(size)?;
+        if after_alloc > self.current_end {
+            return None;
+        }
+
+        self.current_ptr = after_alloc;
+        Some(first_aligned)
+    }
+
+    pub fn reset(&mut self, page_alloc: &mut BitmapPageAllocator) {
+        if self.current_start != 0 && self.allocated_pages > 0 {
+            let _ = page_alloc.free_pages(self.current_start, self.allocated_pages);
+        }
+        self.current_start = 0;
+        self.current_ptr = 0;
+        self.current_end = 0;
+        self.allocated_pages = 0;
+    }
+
+    pub fn used_bytes(&self) -> usize {
+        if self.current_ptr > self.current_start {
+            self.current_ptr - self.current_start
+        } else {
+            0
+        }
+    }
+
+    pub fn allocated_pages_count(&self) -> usize {
+        self.allocated_pages
     }
 }
