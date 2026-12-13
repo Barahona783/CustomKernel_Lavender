@@ -27,16 +27,22 @@ impl SerialPort {
 
     fn read_flags(&self) -> u32 {
         let fr = (self.base_addr + UART_FR_OFFSET) as *const u32;
-        unsafe { core::ptr::read_volatile(fr) }
+        unsafe {
+            core::arch::asm!("dmb sy", options(nostack, preserves_flags));
+            let val = core::ptr::read_volatile(fr);
+            core::arch::asm!("dmb sy", options(nostack, preserves_flags));
+            val
+        }
     }
 
     pub fn write_byte(&self, byte: u8) {
+        while (self.read_flags() & UART_FR_TXFF) != 0 {
+            core::hint::spin_loop();
+        }
         let dr = (self.base_addr + UART_DR_OFFSET) as *mut u8;
         unsafe {
-            while (self.read_flags() & UART_FR_TXFF) != 0 {
-                core::hint::spin_loop();
-            }
             core::ptr::write_volatile(dr, byte);
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
         }
     }
 
@@ -56,7 +62,11 @@ impl SerialPort {
             return None;
         }
         let dr = (self.base_addr + UART_DR_OFFSET) as *const u8;
-        Some(unsafe { core::ptr::read_volatile(dr) })
+        Some(unsafe {
+            let val = core::ptr::read_volatile(dr);
+            core::arch::asm!("dmb sy", options(nostack, preserves_flags));
+            val
+        })
     }
 
     /// Lee un byte esperando a que haya datos disponibles en la FIFO RX.

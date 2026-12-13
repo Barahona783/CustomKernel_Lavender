@@ -38,8 +38,9 @@ echo "[*] Compilando vectores ARM64 (vectors.S) usando $CC..."
 "$CC" -ffreestanding -c "$ARCH_DIR/vectors.S" -o "$BUILD_DIR/vectors.o"
 
 echo "[*] Compilando capa C++ freestanding (device_info.cpp) usando $CXX..."
-"$CXX" -ffreestanding -fno-exceptions -fno-rtti -Wall -Wextra \
-    -I"$CPP_DIR/include" -c "$CPP_DIR/src/device_info.cpp" -o "$BUILD_DIR/device_info.o"
+"$CXX" -ffreestanding -fno-exceptions -fno-rtti -fno-use-cxa-atexit \
+    -Wall -Wextra -I"$CPP_DIR/include" \
+    -c "$CPP_DIR/src/device_info.cpp" -o "$BUILD_DIR/device_info.o"
 
 HOST_TARGET="$(rustc -vV | sed -n 's/^host: //p')"
 TARGET_TRIPLE="${RUST_TARGET:-}"

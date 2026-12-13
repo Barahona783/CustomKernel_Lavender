@@ -8,7 +8,7 @@ PHDRS
 
 SECTIONS
 {
-    /* Dirección base inicial de carga para pruebas en ARM64 */
+    /* Dirección base inicial de carga para pruebas en ARM64 (QEMU virt RAM) */
     . = 0x40080000;
 
     __kernel_start = .;

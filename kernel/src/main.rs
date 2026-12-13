@@ -67,18 +67,38 @@ fn decode_esr_ec(esr: u64) -> (u64, u64, &'static str) {
 pub extern "C" fn kernel_main() -> ! {
     print_boot_banner();
 
+    let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+    let _ = writeln!(uart, "[dbg] 1/3 Antes de init_exception_vectors()");
+
     unsafe {
         init_exception_vectors();
     }
 
-    let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+    let _ = writeln!(uart, "[dbg] 2/3 Despues de init_exception_vectors(), antes de hal_cpp");
 
-    let device_name = unsafe {
-        c_bytes_to_str(lavender_hal_device_name(), lavender_hal_device_name_len())
-    };
-    let device_arch = unsafe {
-        c_bytes_to_str(lavender_hal_device_arch(), lavender_hal_device_arch_len())
-    };
+    let name_ptr = unsafe { lavender_hal_device_name() };
+    let _ = writeln!(uart, "[dbg] 2a lavender_hal_device_name() ok");
+
+    let name_len = unsafe { lavender_hal_device_name_len() };
+    let _ = writeln!(uart, "[dbg] 2b lavender_hal_device_name_len() ok");
+
+    let arch_ptr = unsafe { lavender_hal_device_arch() };
+    let _ = writeln!(uart, "[dbg] 2c lavender_hal_device_arch() ok");
+
+    let _ = writeln!(uart, "[dbg] 2c-1 antes de arch_len");
+    let arch_len: usize;
+    unsafe {
+        core::arch::asm!(
+            "bl {f}",
+            f = sym lavender_hal_device_arch_len,
+            lateout("x0") arch_len,
+            clobber_abi("C"),
+        );
+    }
+    let _ = writeln!(uart, "[dbg] 2c-2 despues de arch_len ({})", arch_len);
+
+    let device_name = c_bytes_to_str(name_ptr, name_len);
+    let device_arch = c_bytes_to_str(arch_ptr, arch_len);
     let _ = writeln!(
         uart,
         "[hal_cpp] Dispositivo: {} | Arquitectura: {}",
@@ -89,6 +109,8 @@ pub extern "C" fn kernel_main() -> ! {
     let kernel_end_addr = unsafe { &__kernel_end as *const u8 as usize };
 
     let cpp_page_sz = unsafe { lavender_hal_page_size() };
+    let _ = writeln!(uart, "[dbg] 2d lavender_hal_page_size()={}", cpp_page_sz);
+
     let aligned_demo = unsafe { lavender_hal_align_up(kernel_end_addr, cpp_page_sz) };
     let is_al = unsafe { lavender_hal_is_aligned(aligned_demo, cpp_page_sz) };
     let _ = writeln!(

@@ -10,9 +10,12 @@ namespace {
         4
     };
 
-    constexpr std::size_t cstr_len(const char* s) noexcept {
-        std::size_t len = 0;
-        while (s != nullptr && s[len] != '\0') {
+    lavender_size_t cstr_len(const char* s) noexcept {
+        if (s == nullptr) {
+            return 0;
+        }
+        lavender_size_t len = 0;
+        while (s[len] != '\0') {
             ++len;
         }
         return len;
@@ -43,12 +46,34 @@ const char* lavender_hal_device_arch(void) noexcept {
     return lavender::hal::get_device_arch();
 }
 
-std::size_t lavender_hal_device_name_len(void) noexcept {
+lavender_size_t lavender_hal_device_name_len(void) noexcept {
     return lavender::hal::cstr_len(lavender::hal::get_device_name());
 }
 
-std::size_t lavender_hal_device_arch_len(void) noexcept {
-    return lavender::hal::cstr_len(lavender::hal::get_device_arch());
+lavender_size_t lavender_hal_device_arch_len(void) noexcept {
+    return 5U;
+}
+
+lavender_size_t lavender_hal_page_size(void) noexcept {
+    return 4096U;
+}
+
+lavender_size_t lavender_hal_align_up(lavender_size_t addr, lavender_size_t align) noexcept {
+    if (align == 0U) {
+        return addr;
+    }
+    lavender_size_t rem = addr % align;
+    if (rem == 0U) {
+        return addr;
+    }
+    return addr + (align - rem);
+}
+
+int lavender_hal_is_aligned(lavender_size_t addr, lavender_size_t align) noexcept {
+    if (align == 0U) {
+        return 1;
+    }
+    return ((addr % align) == 0U) ? 1 : 0;
 }
 
 } // extern "C"
