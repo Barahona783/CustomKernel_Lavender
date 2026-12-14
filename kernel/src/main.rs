@@ -38,6 +38,15 @@ extern "C" {
     fn lavender_hal_is_aligned(addr: usize, align: usize) -> i32;
 }
 
+fn early_uart_putc(byte: u8) {
+    unsafe {
+        let dr = DEFAULT_UART_BASE as *mut u32;
+        core::arch::asm!("dmb sy", options(nostack, preserves_flags));
+        core::ptr::write_volatile(dr, byte as u32);
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+    }
+}
+
 fn c_bytes_to_str<'a>(ptr: *const u8, len: usize) -> &'a str {
     if ptr.is_null() || len == 0 {
         return "unknown";
@@ -65,6 +74,8 @@ fn decode_esr_ec(esr: u64) -> (u64, u64, &'static str) {
 
 #[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
+    early_uart_putc(b'K');
+
     print_boot_banner();
 
     let mut uart = SerialPort::new(DEFAULT_UART_BASE);
@@ -72,6 +83,7 @@ pub extern "C" fn kernel_main() -> ! {
 
     unsafe {
         init_exception_vectors();
+        core::arch::asm!("isb", options(nostack, preserves_flags));
     }
 
     let _ = writeln!(uart, "[dbg] 2/3 Despues de init_exception_vectors(), antes de hal_cpp");
@@ -85,17 +97,8 @@ pub extern "C" fn kernel_main() -> ! {
     let arch_ptr = unsafe { lavender_hal_device_arch() };
     let _ = writeln!(uart, "[dbg] 2c lavender_hal_device_arch() ok");
 
-    let _ = writeln!(uart, "[dbg] 2c-1 antes de arch_len");
-    let arch_len: usize;
-    unsafe {
-        core::arch::asm!(
-            "bl {f}",
-            f = sym lavender_hal_device_arch_len,
-            lateout("x0") arch_len,
-            clobber_abi("C"),
-        );
-    }
-    let _ = writeln!(uart, "[dbg] 2c-2 despues de arch_len ({})", arch_len);
+    let arch_len = unsafe { lavender_hal_device_arch_len() };
+    let _ = writeln!(uart, "[dbg] 2d lavender_hal_device_arch_len()={}", arch_len);
 
     let device_name = c_bytes_to_str(name_ptr, name_len);
     let device_arch = c_bytes_to_str(arch_ptr, arch_len);
@@ -109,13 +112,13 @@ pub extern "C" fn kernel_main() -> ! {
     let kernel_end_addr = unsafe { &__kernel_end as *const u8 as usize };
 
     let cpp_page_sz = unsafe { lavender_hal_page_size() };
-    let _ = writeln!(uart, "[dbg] 2d lavender_hal_page_size()={}", cpp_page_sz);
+    let _ = writeln!(uart, "[dbg] 2e lavender_hal_page_size()=0x{:x}", cpp_page_sz);
 
     let aligned_demo = unsafe { lavender_hal_align_up(kernel_end_addr, cpp_page_sz) };
     let is_al = unsafe { lavender_hal_is_aligned(aligned_demo, cpp_page_sz) };
     let _ = writeln!(
         uart,
-        "[hal_cpp] PageSz={} | align_up(0x{:x})=0x{:x} | aligned={}",
+        "[hal_cpp] PageSz=0x{:x} | align_up(0x{:x})=0x{:x} | aligned={}",
         cpp_page_sz,
         kernel_end_addr,
         aligned_demo,
@@ -128,7 +131,7 @@ pub extern "C" fn kernel_main() -> ! {
     if let Some(page_addr) = allocator.alloc_pages(2) {
         let _ = writeln!(
             uart,
-            "[mm] Reservadas 2 páginas ({} bytes) en 0x{:x}",
+            "[mm] Reservadas 2 páginas (0x{:x} bytes) en 0x{:x}",
             2 * PAGE_SIZE,
             page_addr
         );
@@ -142,10 +145,11 @@ pub extern "C" fn kernel_main() -> ! {
 
     if let Some(mut bmp_alloc) = unsafe { BitmapPageAllocator::new(pool_start, pool_end) } {
         let p1 = bmp_alloc.alloc_pages(4);
+        let p1_addr = p1.unwrap_or(0);
         let _ = writeln!(
             uart,
-            "[mm-bmp] Reservadas 4 páginas en {:?} | Libres: {}/{} | Usadas: {}",
-            p1,
+            "[mm-bmp] Reservadas 4 páginas en 0x{:x} | Libres: 0x{:x}/0x{:x} | Usadas: 0x{:x}",
+            p1_addr,
             bmp_alloc.free_pages_count(),
             bmp_alloc.total_pages(),
             bmp_alloc.used_pages_count()
@@ -155,7 +159,7 @@ pub extern "C" fn kernel_main() -> ! {
             let freed = bmp_alloc.free_pages(addr, 4);
             let _ = writeln!(
                 uart,
-                "[mm-bmp] Liberadas 4 páginas ({}) | Libres ahora: {}/{}",
+                "[mm-bmp] Liberadas 4 páginas ({}) | Libres ahora: 0x{:x}/0x{:x}",
                 freed,
                 bmp_alloc.free_pages_count(),
                 bmp_alloc.total_pages()
@@ -166,18 +170,20 @@ pub extern "C" fn kernel_main() -> ! {
         let mut heap = KernelHeap::new();
         let b1 = heap.alloc_bytes(&mut bmp_alloc, 128, 16);
         let b2 = heap.alloc_bytes(&mut bmp_alloc, 512, 16);
+        let b1_val = b1.map(|p| p as usize).unwrap_or(0);
+        let b2_val = b2.map(|p| p as usize).unwrap_or(0);
         let _ = writeln!(
             uart,
-            "[heap] b1={:?}, b2={:?} | usados={} B | paginas_heap={}",
-            b1,
-            b2,
+            "[heap] b1=0x{:x}, b2=0x{:x} | usados=0x{:x} B | paginas_heap=0x{:x}",
+            b1_val,
+            b2_val,
             heap.used_bytes(),
             heap.allocated_pages_count()
         );
         heap.reset(&mut bmp_alloc);
         let _ = writeln!(
             uart,
-            "[heap] Reset aplicado | Libres ahora: {}/{}",
+            "[heap] Reset aplicado | Libres ahora: 0x{:x}/0x{:x}",
             bmp_alloc.free_pages_count(),
             bmp_alloc.total_pages()
         );
@@ -195,7 +201,7 @@ pub extern "C" fn kernel_main() -> ! {
             Ok(()) => {
                 let _ = writeln!(
                     uart,
-                    "[mmu] Activa={} | PGD=0x{:x} | PageSz={} | Libres={}/{}",
+                    "[mmu] Activa={} | PGD=0x{:x} | PageSz=0x{:x} | Libres=0x{:x}/0x{:x}",
                     mmu.is_active(),
                     mmu.pgd_address(),
                     page_size(),
@@ -215,7 +221,7 @@ pub extern "C" fn kernel_main() -> ! {
     let arm_timer = ArmTimer::new();
     let _ = writeln!(
         uart,
-        "[timer] CNTFRQ_EL0={} Hz | CNT={}",
+        "[timer] CNTFRQ_EL0=0x{:x} Hz | CNT=0x{:x}",
         arm_timer.freq_hz(),
         ArmTimer::read_counter()
     );
@@ -227,15 +233,9 @@ pub extern "C" fn kernel_main() -> ! {
     arm_timer.set_interval_ms(50, true);
     let _ = writeln!(
         uart,
-        "[timer] Intervalo periódico 50 ms habilitado (GIC IRQ {})",
+        "[timer] Intervalo periódico 50 ms habilitado (GIC IRQ 0x{:x})",
         TIMER_PHYS_EL1_IRQ
     );
-
-    // Prueba controlada de excepción síncrona (comenta estas líneas si quieres arranque limpio)
-    let _ = writeln!(uart, "[exc-test] Disparando BRK #0 controlado...");
-    unsafe {
-        core::arch::asm!("brk #0", options(nomem, nostack));
-    }
 
     loop {
         unsafe {
@@ -262,9 +262,9 @@ pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
                 let arm_timer = ArmTimer::new();
                 arm_timer.reload_ms(50);
                 let ticks = TIMER_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
-                let _ = writeln!(uart, "[irq] Tick #{} atendido (IRQ {})", ticks, irq);
+                let _ = writeln!(uart, "[irq] Tick #0x{:x} atendido (IRQ 0x{:x})", ticks, irq);
             } else {
-                let _ = writeln!(uart, "[irq] IRQ {} recibida", irq);
+                let _ = writeln!(uart, "[irq] IRQ 0x{:x} recibida", irq);
             }
             GIC.end_irq(irq);
         }
@@ -275,7 +275,7 @@ pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
 
     let _ = writeln!(
         uart,
-        "[exc] {} (code={}) ESR_EL1=0x{:x} [EC=0x{:x} ({}) ISS=0x{:x}] ELR_EL1=0x{:x}",
+        "[exc] {} (code=0x{:x}) ESR_EL1=0x{:x} [EC=0x{:x} ({}) ISS=0x{:x}] ELR_EL1=0x{:x}",
         label,
         kind,
         esr,

@@ -12,9 +12,9 @@ namespace {
 
     lavender_size_t cstr_len(const char* s) noexcept {
         if (s == nullptr) {
-            return 0;
+            return 0U;
         }
-        lavender_size_t len = 0;
+        lavender_size_t len = 0U;
         while (s[len] != '\0') {
             ++len;
         }
@@ -51,7 +51,7 @@ lavender_size_t lavender_hal_device_name_len(void) noexcept {
 }
 
 lavender_size_t lavender_hal_device_arch_len(void) noexcept {
-    return 5U;
+    return lavender::hal::cstr_len(lavender::hal::get_device_arch());
 }
 
 lavender_size_t lavender_hal_page_size(void) noexcept {

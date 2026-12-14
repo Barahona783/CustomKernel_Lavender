@@ -40,6 +40,8 @@ vectors:
     VENTRY unhandled_fiq_lower32
     VENTRY unhandled_serror_lower32
 
+.align 2
+
 /* Guarda registros GPR y estado EL1, y llama a arm64_exception_handler(kind, esr, elr) */
 .macro EXCEPTION_ENTRY kind
     sub sp, sp, #272
@@ -144,6 +146,7 @@ unhandled_serror_lower32:
 /*
  * Instala 'vectors' en VBAR_EL1 si estamos en EL1.
  * Si estamos en EL2, baja limpiamente a EL1 antes de escribir VBAR_EL1.
+ * Habilita FP/SIMD en CPACR_EL1 para evitar Undefined Instruction en EL1.
  */
 init_exception_vectors:
     mrs x0, CurrentEL
@@ -161,6 +164,7 @@ init_exception_vectors:
 
     adr x0, .Lfrom_el2_to_el1
     msr elr_el2, x0
+    isb
     eret
 
 .Lfrom_el2_to_el1:
@@ -170,6 +174,11 @@ init_exception_vectors:
     isb
 
 .Lset_vbar_el1:
+    mrs x0, cpacr_el1
+    orr x0, x0, #(3 << 20)      /* FPEN = 0b11: habilitar FP/SIMD en EL1 y EL0 */
+    msr cpacr_el1, x0
+    isb
+
     ldr x0, =vectors
     msr vbar_el1, x0
     isb

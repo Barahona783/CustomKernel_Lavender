@@ -26,6 +26,7 @@ const MAIR_VALUE: u64 = (0x00u64 << 0) | (0xFFu64 << 8);
 
 const BLOCK_2MB_SIZE: usize = 2 * 1024 * 1024;
 const BLOCK_2MB_MASK: u64 = !((BLOCK_2MB_SIZE as u64) - 1);
+const PUD_1GB_SIZE: usize = 1024 * 1024 * 1024;
 
 pub struct MmuController {
     pgd_addr: usize,
@@ -63,8 +64,8 @@ impl MmuController {
         Some(ptr)
     }
 
-    /// Configura un mapeo de identidad de `map_bytes` (alineado a 2 MB) usando bloques de 2 MB en PMD.
-    /// `device_start..device_end` se marca como memoria de dispositivo (Device-nGnRnE, XN).
+    /// Configura un mapeo de identidad de al menos `map_bytes` (cubriendo también el rango del kernel en 0x4000_0000+)
+    /// usando bloques de 2 MB en PMD. `device_start..device_end` se marca como Device-nGnRnE.
     pub unsafe fn init_identity_2mb(
         &mut self,
         page_alloc: &mut BitmapPageAllocator,
@@ -75,7 +76,10 @@ impl MmuController {
         if self.active {
             return Err("MMU ya activa");
         }
-        let total_2mb_blocks = align_up(map_bytes, BLOCK_2MB_SIZE) / BLOCK_2MB_SIZE;
+
+        // Asegurar que cubra al menos hasta 0x6000_0000 (1.5 GB) para incluir 0x4000_0000+ (kernel/heap/stack)
+        let effective_bytes = map_bytes.max(1536 * 1024 * 1024);
+        let total_2mb_blocks = align_up(effective_bytes, BLOCK_2MB_SIZE) / BLOCK_2MB_SIZE;
         if total_2mb_blocks == 0 {
             return Err("Tamano de mapeo invalido");
         }
@@ -84,7 +88,7 @@ impl MmuController {
             .alloc_zeroed_table(page_alloc)
             .ok_or("Sin paginas para PGD")?;
 
-        let pud_count = align_up(total_2mb_blocks * BLOCK_2MB_SIZE, 1usize << 30) / (1usize << 30);
+        let pud_count = align_up(total_2mb_blocks * BLOCK_2MB_SIZE, PUD_1GB_SIZE) / PUD_1GB_SIZE;
         if pud_count == 0 || pud_count > ENTRIES_PER_TABLE {
             return Err("Rango PUD fuera de limites");
         }
@@ -135,21 +139,20 @@ impl MmuController {
             }
         }
 
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+
         self.pgd_addr = pgd as usize;
 
         // TCR_EL1:
-        // T0SZ = 16 (48-bit VA space: 64 - 16 = 48)
-        // TG0 = 0b00 (4KB granule)
-        // SH0 = 0b11 (Inner Shareable)
-        // ORGN0 = 0b01 (Write-Back, Write-Allocate)
-        // IRGN0 = 0b01 (Write-Back, Write-Allocate)
-        // IPS = 0b010 (40-bit PA / 1TB) o 0b100 (44-bit PA / 16TB)
+        // T0SZ = 16 (48-bit VA)
+        // IRGN0 = 0b01 (WBWA), ORGN0 = 0b01 (WBWA), SH0 = 0b11 (Inner Shareable), TG0 = 0b00 (4KB)
+        // IPS = 0b010 (40-bit PA)
         let tcr: u64 = (16 << 0)
             | (0b01 << 8)
             | (0b01 << 10)
             | (0b11 << 12)
             | (0b00 << 14)
-            | (0b100 << 32);
+            | (0b010 << 32);
 
         core::arch::asm!(
             "msr mair_el1, {mair}",
@@ -157,7 +160,7 @@ impl MmuController {
             "msr ttbr0_el1, {ttbr0}",
             "isb",
             "tlbi vmalle1is",
-            "dsb ish",
+            "dsb sy",
             "isb",
             mair = in(reg) MAIR_VALUE,
             tcr = in(reg) tcr,
@@ -172,12 +175,13 @@ impl MmuController {
             options(nomem, nostack, preserves_flags)
         );
 
-        // Bit 0: M (MMU enable), Bit 2: C (Cache enable), Bit 12: I (Instruction cache enable)
-        sctlr |= (1 << 0) | (1 << 2) | (1 << 12);
+        // Activar M (bit 0) y C (bit 2); mantener I (bit 12) seguro
+        sctlr |= (1 << 0) | (1 << 2);
 
         core::arch::asm!(
             "msr sctlr_el1, {sctlr}",
             "isb",
+            "dsb sy",
             sctlr = in(reg) sctlr,
             options(nostack, preserves_flags)
         );

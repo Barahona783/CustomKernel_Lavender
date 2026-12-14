@@ -13,24 +13,29 @@ SECTIONS
 
     __kernel_start = .;
 
-    .text : ALIGN(4096) {
+    .text : ALIGN(16) {
         *(.text.boot)
+        . = ALIGN(2048);
         *(.text.vectors)
+        . = ALIGN(16);
         *(.text .text.*)
     } :text
 
-    .rodata : ALIGN(4096) {
-        . = ALIGN(16);
+    .rodata : ALIGN(16) {
         *(.rodata .rodata.*)
+        . = ALIGN(16);
     } :text
 
-    .data : ALIGN(4096) {
-        . = ALIGN(16);
+    .data : ALIGN(16) {
         *(.data .data.*)
+        . = ALIGN(16);
     } :data
 
-    .bss (NOLOAD) : ALIGN(4096) {
-        . = ALIGN(16);
+    .data.mmu : ALIGN(4096) {
+        *(.data.mmu)
+    } :data
+
+    .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;
         *(.bss .bss.*)
         *(COMMON)

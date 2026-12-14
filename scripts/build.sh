@@ -57,27 +57,20 @@ echo "[*] Compilando núcleo Rust usando target: $TARGET_TRIPLE..."
 cargo rustc --manifest-path "$KERNEL_DIR/Cargo.toml" \
     --target "$TARGET_TRIPLE" \
     --release \
+    --lib \
+    --crate-type staticlib \
     -- -C link-arg=-nostdlib
 
 REL_DIR="$KERNEL_DIR/target/$TARGET_TRIPLE/release"
-RUST_INPUT=""
+RUST_INPUT="$REL_DIR/liblavender_kernel.a"
 
-if [ -f "$REL_DIR/liblavender_kernel.a" ]; then
-    RUST_INPUT="$REL_DIR/liblavender_kernel.a"
-else
-    echo "[*] Generando objeto reubicable desde kernel/src/main.rs..."
-    rustc --edition 2021 -O --crate-type staticlib \
-        -C panic=abort \
-        "$KERNEL_DIR/src/main.rs" \
-        -o "$BUILD_DIR/liblavender_kernel.a" 2>/dev/null || \
-    rustc --edition 2021 -O --emit=obj \
-        "$KERNEL_DIR/src/main.rs" \
-        -o "$BUILD_DIR/rust_kernel.o"
-
-    if [ -f "$BUILD_DIR/liblavender_kernel.a" ]; then
-        RUST_INPUT="$BUILD_DIR/liblavender_kernel.a"
+if [ ! -f "$RUST_INPUT" ]; then
+    FOUND_A="$(find "$REL_DIR" -maxdepth 1 -name '*.a' | head -n 1 || true)"
+    if [ -n "$FOUND_A" ]; then
+        RUST_INPUT="$FOUND_A"
     else
-        RUST_INPUT="$BUILD_DIR/rust_kernel.o"
+        echo "[✘] No se encontró ningún archivo estático (.a) en $REL_DIR para el target $TARGET_TRIPLE."
+        exit 1
     fi
 fi
 

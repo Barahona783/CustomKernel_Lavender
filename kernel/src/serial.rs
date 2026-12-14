@@ -39,9 +39,10 @@ impl SerialPort {
         while (self.read_flags() & UART_FR_TXFF) != 0 {
             core::hint::spin_loop();
         }
-        let dr = (self.base_addr + UART_DR_OFFSET) as *mut u8;
+        let dr = (self.base_addr + UART_DR_OFFSET) as *mut u32;
         unsafe {
-            core::ptr::write_volatile(dr, byte);
+            core::arch::asm!("dmb sy", options(nostack, preserves_flags));
+            core::ptr::write_volatile(dr, byte as u32);
             core::arch::asm!("dsb sy", options(nostack, preserves_flags));
         }
     }
@@ -61,11 +62,11 @@ impl SerialPort {
         if (self.read_flags() & UART_FR_RXFE) != 0 {
             return None;
         }
-        let dr = (self.base_addr + UART_DR_OFFSET) as *const u8;
+        let dr = (self.base_addr + UART_DR_OFFSET) as *const u32;
         Some(unsafe {
             let val = core::ptr::read_volatile(dr);
             core::arch::asm!("dmb sy", options(nostack, preserves_flags));
-            val
+            (val & 0xFF) as u8
         })
     }
 
