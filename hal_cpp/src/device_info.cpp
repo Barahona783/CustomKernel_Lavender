@@ -66,7 +66,12 @@ lavender_size_t lavender_hal_align_up(lavender_size_t addr, lavender_size_t alig
     if (rem == 0U) {
         return addr;
     }
-    return addr + (align - rem);
+    lavender_size_t add = align - rem;
+    constexpr lavender_size_t kMaxSize = static_cast<lavender_size_t>(-1);
+    if (addr > kMaxSize - add) {
+        return kMaxSize;
+    }
+    return addr + add;
 }
 
 int lavender_hal_is_aligned(lavender_size_t addr, lavender_size_t align) noexcept {

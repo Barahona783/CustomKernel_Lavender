@@ -7,25 +7,62 @@ ARCH_DIR="$ROOT_DIR/arch/arm64"
 KERNEL_DIR="$ROOT_DIR/kernel"
 CPP_DIR="$ROOT_DIR/hal_cpp"
 
-pick_tool() {
+is_aarch64_tool() {
+    local cmd="$1"
+    if [ -z "$cmd" ] || ! command -v "$cmd" >/dev/null 2>&1; then
+        return 1
+    fi
+    case "$cmd" in
+        *aarch64* | *arm64*)
+            return 0
+            ;;
+    esac
+    if "$cmd" -dumpmachine >/dev/null 2>&1; then
+        local machine
+        machine="$("$cmd" -dumpmachine 2>/dev/null || true)"
+        case "$machine" in
+            aarch64* | arm64*)
+                return 0
+                ;;
+        esac
+    fi
+    return 1
+}
+
+pick_aarch64_tool() {
     local primary="$1"
     local fallback="$2"
-    if command -v "$primary" >/dev/null 2>&1; then
+    if is_aarch64_tool "$primary"; then
         echo "$primary"
-    elif command -v "$fallback" >/dev/null 2>&1; then
+    elif is_aarch64_tool "$fallback"; then
         echo "$fallback"
     else
         echo ""
     fi
 }
 
-CC="$(pick_tool "${CC:-aarch64-linux-gnu-gcc}" "gcc")"
-CXX="$(pick_tool "${CXX:-aarch64-linux-gnu-g++}" "g++")"
-LD="$(pick_tool "${LD:-aarch64-linux-gnu-ld}" "ld")"
-OBJCOPY="$(pick_tool "${OBJCOPY:-aarch64-linux-gnu-objcopy}" "objcopy")"
+CC="$(pick_aarch64_tool "${CC:-aarch64-linux-gnu-gcc}" "aarch64-none-elf-gcc")"
+CXX="$(pick_aarch64_tool "${CXX:-aarch64-linux-gnu-g++}" "aarch64-none-elf-g++")"
+LD="$(pick_aarch64_tool "${LD:-aarch64-linux-gnu-ld}" "aarch64-none-elf-ld")"
+OBJCOPY="$(pick_aarch64_tool "${OBJCOPY:-aarch64-linux-gnu-objcopy}" "aarch64-none-elf-objcopy")"
 
 if [ -z "$CC" ] || [ -z "$CXX" ] || [ -z "$LD" ] || [ -z "$OBJCOPY" ]; then
-    echo "[✘] Faltan herramientas de compilación o enlace (CC/CXX/LD/OBJCOPY)."
+    echo "[✘] Faltan herramientas de compilación o enlace ARM64 (CC/CXX/LD/OBJCOPY)."
+    exit 1
+fi
+
+TARGET_TRIPLE="${RUST_TARGET:-aarch64-unknown-none}"
+case "$TARGET_TRIPLE" in
+    aarch64-* | arm64_32-*)
+        ;;
+    *)
+        echo "[✘] TARGET_TRIPLE inválido para ARM64: $TARGET_TRIPLE"
+        exit 1
+        ;;
+esac
+
+if ! rustc --print target-list | grep -qx "$TARGET_TRIPLE"; then
+    echo "[✘] El target de Rust '$TARGET_TRIPLE' no está disponible en rustc."
     exit 1
 fi
 
@@ -42,19 +79,9 @@ echo "[*] Compilando capa C++ freestanding (device_info.cpp) usando $CXX..."
     -Wall -Wextra -I"$CPP_DIR/include" \
     -c "$CPP_DIR/src/device_info.cpp" -o "$BUILD_DIR/device_info.o"
 
-HOST_TARGET="$(rustc -vV | sed -n 's/^host: //p')"
-TARGET_TRIPLE="${RUST_TARGET:-}"
-
-if [ -z "$TARGET_TRIPLE" ]; then
-    if rustc --print target-list | grep -qx "aarch64-unknown-none"; then
-        TARGET_TRIPLE="aarch64-unknown-none"
-    else
-        TARGET_TRIPLE="$HOST_TARGET"
-    fi
-fi
-
 echo "[*] Compilando núcleo Rust usando target: $TARGET_TRIPLE..."
-cargo rustc --manifest-path "$KERNEL_DIR/Cargo.toml" \
+RUSTC_BOOTSTRAP=1 cargo rustc --manifest-path "$KERNEL_DIR/Cargo.toml" \
+    -Z build-std=core \
     --target "$TARGET_TRIPLE" \
     --release \
     --lib \
@@ -82,6 +109,18 @@ echo "[*] Enlazando binario del kernel usando $LD..."
     "$RUST_INPUT" \
     -o "$BUILD_DIR/kernel.elf"
 
+if command -v readelf >/dev/null 2>&1; then
+    if ! readelf -h "$BUILD_DIR/kernel.elf" | grep -q "AArch64"; then
+        echo "[✘] El ELF generado no tiene arquitectura AArch64."
+        exit 1
+    fi
+elif command -v file >/dev/null 2>&1; then
+    if ! file "$BUILD_DIR/kernel.elf" | grep -qiE "aarch64|arm aarch64"; then
+        echo "[✘] El ELF generado no tiene arquitectura AArch64."
+        exit 1
+    fi
+fi
+
 "$OBJCOPY" -O binary "$BUILD_DIR/kernel.elf" "$BUILD_DIR/kernel.bin"
 
-echo "[✔] Compilación lista en: $BUILD_DIR/kernel.elf y $BUILD_DIR/kernel.bin"
+echo "[✔] Compilación ARM64 verificada en: $BUILD_DIR/kernel.elf y $BUILD_DIR/kernel.bin"

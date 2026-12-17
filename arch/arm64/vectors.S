@@ -164,6 +164,7 @@ init_exception_vectors:
 
     adr x0, .Lfrom_el2_to_el1
     msr elr_el2, x0
+    dsb sy
     isb
     eret
 
@@ -177,9 +178,11 @@ init_exception_vectors:
     mrs x0, cpacr_el1
     orr x0, x0, #(3 << 20)      /* FPEN = 0b11: habilitar FP/SIMD en EL1 y EL0 */
     msr cpacr_el1, x0
+    dsb sy
     isb
 
     ldr x0, =vectors
     msr vbar_el1, x0
+    dsb sy
     isb
     ret

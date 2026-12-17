@@ -11,7 +11,7 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::slice;
 use core::str;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use gic::{unmask_el1_irq, GicController, GICV2_CPU_BASE, GICV2_DIST_BASE, TIMER_PHYS_EL1_IRQ};
 use mm::{align_up, BitmapPageAllocator, EarlyAllocator, KernelHeap, PAGE_SIZE};
 use mmu::{page_size, MmuController};
@@ -23,6 +23,7 @@ const DEVICE_MMIO_END: usize = 0x0A00_0000;
 
 static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 static GIC: GicController = GicController::new_v2(GICV2_DIST_BASE, GICV2_CPU_BASE);
+static UART_BUSY: AtomicBool = AtomicBool::new(false);
 
 extern "C" {
     static __kernel_end: u8;
@@ -44,6 +45,17 @@ fn early_uart_putc(byte: u8) {
         core::arch::asm!("dmb sy", options(nostack, preserves_flags));
         core::ptr::write_volatile(dr, byte as u32);
         core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+    }
+}
+
+fn try_log_uart(line: &str) {
+    if UART_BUSY
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok()
+    {
+        let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+        let _ = writeln!(uart, "{}", line);
+        UART_BUSY.store(false, Ordering::Release);
     }
 }
 
@@ -125,7 +137,6 @@ pub extern "C" fn kernel_main() -> ! {
         is_al
     );
 
-    // Rango de ejemplo para memoria temprana tras el final del kernel
     let mut allocator = EarlyAllocator::new(kernel_end_addr, kernel_end_addr + (16 * 1024 * 1024));
 
     if let Some(page_addr) = allocator.alloc_pages(2) {
@@ -139,7 +150,6 @@ pub extern "C" fn kernel_main() -> ! {
         let _ = writeln!(uart, "[mm] Error al reservar páginas iniciales.");
     }
 
-    // Asignador por bitmap en el bloque siguiente de memoria
     let pool_start = align_up(kernel_end_addr + (16 * 1024 * 1024), PAGE_SIZE);
     let pool_end = pool_start + (8 * 1024 * 1024);
 
@@ -166,7 +176,6 @@ pub extern "C" fn kernel_main() -> ! {
             );
         }
 
-        // Heap de bloques pequeños respaldado por BitmapPageAllocator
         let mut heap = KernelHeap::new();
         let b1 = heap.alloc_bytes(&mut bmp_alloc, 128, 16);
         let b2 = heap.alloc_bytes(&mut bmp_alloc, 512, 16);
@@ -188,7 +197,6 @@ pub extern "C" fn kernel_main() -> ! {
             bmp_alloc.total_pages()
         );
 
-        // MMU ARM64: mapeo de identidad en bloques de 2 MB
         let mut mmu = MmuController::new();
         match unsafe {
             mmu.init_identity_2mb(
@@ -217,7 +225,6 @@ pub extern "C" fn kernel_main() -> ! {
         let _ = writeln!(uart, "[mm-bmp] Error al inicializar BitmapPageAllocator.");
     }
 
-    // Temporizador ARM genérico EL1 + GIC (IRQ 30)
     let arm_timer = ArmTimer::new();
     let _ = writeln!(
         uart,
@@ -246,7 +253,6 @@ pub extern "C" fn kernel_main() -> ! {
 
 #[no_mangle]
 pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
-    let mut uart = SerialPort::new(DEFAULT_UART_BASE);
     let label = match kind {
         1 | 11 | 21 | 31 => "SYNC",
         2 | 12 | 22 | 32 => "IRQ",
@@ -262,9 +268,9 @@ pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
                 let arm_timer = ArmTimer::new();
                 arm_timer.reload_ms(50);
                 let ticks = TIMER_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
-                let _ = writeln!(uart, "[irq] Tick #0x{:x} atendido (IRQ 0x{:x})", ticks, irq);
-            } else {
-                let _ = writeln!(uart, "[irq] IRQ 0x{:x} recibida", irq);
+                if ticks % 20 == 0 {
+                    try_log_uart("[irq] Tick periódico atendido");
+                }
             }
             GIC.end_irq(irq);
         }
@@ -272,18 +278,24 @@ pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
     }
 
     let (ec, iss, reason) = decode_esr_ec(esr);
-
-    let _ = writeln!(
-        uart,
-        "[exc] {} (code=0x{:x}) ESR_EL1=0x{:x} [EC=0x{:x} ({}) ISS=0x{:x}] ELR_EL1=0x{:x}",
-        label,
-        kind,
-        esr,
-        ec,
-        reason,
-        iss,
-        elr
-    );
+    if UART_BUSY
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok()
+    {
+        let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+        let _ = writeln!(
+            uart,
+            "[exc] {} (code=0x{:x}) ESR_EL1=0x{:x} [EC=0x{:x} ({}) ISS=0x{:x}] ELR_EL1=0x{:x}",
+            label,
+            kind,
+            esr,
+            ec,
+            reason,
+            iss,
+            elr
+        );
+        UART_BUSY.store(false, Ordering::Release);
+    }
 
     if label == "SYNC" || label == "SERROR" {
         loop {
@@ -296,6 +308,7 @@ pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    UART_BUSY.store(false, Ordering::Release);
     let mut uart = SerialPort::new(DEFAULT_UART_BASE);
     let _ = writeln!(uart, "[PANIC] {}", info);
     loop {
@@ -307,6 +320,9 @@ fn panic(info: &PanicInfo) -> ! {
 
 #[no_mangle]
 pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    if dest.is_null() || src.is_null() || n == 0 {
+        return dest;
+    }
     let mut i = 0;
     while i < n {
         *dest.add(i) = *src.add(i);
@@ -317,6 +333,9 @@ pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut
 
 #[no_mangle]
 pub unsafe extern "C" fn memset(s: *mut u8, c: i32, n: usize) -> *mut u8 {
+    if s.is_null() || n == 0 {
+        return s;
+    }
     let byte = c as u8;
     let mut i = 0;
     while i < n {
@@ -328,6 +347,15 @@ pub unsafe extern "C" fn memset(s: *mut u8, c: i32, n: usize) -> *mut u8 {
 
 #[no_mangle]
 pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
+    if n == 0 || s1 == s2 {
+        return 0;
+    }
+    if s1.is_null() {
+        return -1;
+    }
+    if s2.is_null() {
+        return 1;
+    }
     let mut i = 0;
     while i < n {
         let a = *s1.add(i);

@@ -51,8 +51,17 @@ _start:
 .bss_clear_loop:
     cmp x1, x2
     b.hs .bss_done
+    add x3, x1, #8
+    cmp x3, x2
+    b.hi .bss_byte_loop
     str xzr, [x1], #8
     b .bss_clear_loop
+
+.bss_byte_loop:
+    cmp x1, x2
+    b.hs .bss_done
+    strb wzr, [x1], #1
+    b .bss_byte_loop
 
 .bss_done:
     ldr x10, =UART0_DR

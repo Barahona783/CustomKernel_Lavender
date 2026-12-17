@@ -28,6 +28,7 @@ SECTIONS
 
     .data : ALIGN(16) {
         *(.data .data.*)
+        *(.got .got.plt)
         . = ALIGN(16);
     } :data
 
@@ -45,4 +46,11 @@ SECTIONS
 
     . = ALIGN(4096);
     __kernel_end = .;
+
+    /DISCARD/ : {
+        *(.comment)
+        *(.note .note.*)
+        *(.eh_frame .eh_frame.*)
+        *(.ARM.exidx .ARM.extab*)
+    }
 }

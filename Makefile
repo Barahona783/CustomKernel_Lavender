@@ -5,7 +5,7 @@
 TARGET ?= lavender_sdm660
 -include targets/$(TARGET).mk
 
-RUST_TARGET ?= aarch64-alpine-linux-musl
+RUST_TARGET ?= aarch64-unknown-none
 QEMU_MACHINE ?= virt
 QEMU_CPU ?= cortex-a57
 QEMU_KERNEL ?= build/kernel.bin

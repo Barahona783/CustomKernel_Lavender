@@ -41,25 +41,27 @@ impl ArmTimer {
     /// `unmask_irq = true` habilita la señal de interrupción del timer (IMASK = 0).
     pub fn set_interval_ticks(&self, ticks: u64, unmask_irq: bool) {
         let ctl: u64 = if unmask_irq { 1 } else { 1 | (1 << 1) }; // ENABLE=1, IMASK
+        let safe_ticks = ticks.max(1);
         unsafe {
             core::arch::asm!(
                 "msr cntp_ctl_el0, xzr",
                 "msr cntp_tval_el0, {ticks}",
                 "msr cntp_ctl_el0, {ctl}",
                 "isb",
-                ticks = in(reg) ticks,
+                ticks = in(reg) safe_ticks,
                 ctl = in(reg) ctl,
                 options(nostack, preserves_flags)
             );
         }
     }
 
-    /// Programa un intervalo aproximado en milisegundos.
+    /// Programa un intervalo aproximado en milisegundos usando `u128` para evitar pérdida de precisión.
     pub fn set_interval_ms(&self, ms: u64, unmask_irq: bool) {
-        if self.freq_hz == 0 {
+        if self.freq_hz == 0 || ms == 0 {
             return;
         }
-        let ticks = (self.freq_hz / 1000).saturating_mul(ms);
+        let ticks_u128 = ((self.freq_hz as u128).saturating_mul(ms as u128)) / 1000u128;
+        let ticks = ticks_u128.min(u64::MAX as u128) as u64;
         self.set_interval_ticks(ticks.max(1), unmask_irq);
     }
 

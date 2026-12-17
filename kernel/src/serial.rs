@@ -11,6 +11,9 @@ const UART_FR_OFFSET: usize = 0x18;
 const UART_FR_RXFE: u32 = 1 << 4; // Receive FIFO Empty
 const UART_FR_TXFF: u32 = 1 << 5; // Transmit FIFO Full
 
+/// Límite de reintentos al esperar espacio en la FIFO TX.
+const TX_WAIT_SPIN_LIMIT: u32 = 1_000_000;
+
 pub struct SerialPort {
     base_addr: usize,
 }
@@ -26,7 +29,7 @@ impl SerialPort {
     }
 
     fn read_flags(&self) -> u32 {
-        let fr = (self.base_addr + UART_FR_OFFSET) as *const u32;
+        let fr = self.base_addr.saturating_add(UART_FR_OFFSET) as *const u32;
         unsafe {
             core::arch::asm!("dmb sy", options(nostack, preserves_flags));
             let val = core::ptr::read_volatile(fr);
@@ -36,10 +39,15 @@ impl SerialPort {
     }
 
     pub fn write_byte(&self, byte: u8) {
+        let mut spins = 0u32;
         while (self.read_flags() & UART_FR_TXFF) != 0 {
+            spins = spins.saturating_add(1);
+            if spins >= TX_WAIT_SPIN_LIMIT {
+                break;
+            }
             core::hint::spin_loop();
         }
-        let dr = (self.base_addr + UART_DR_OFFSET) as *mut u32;
+        let dr = self.base_addr.saturating_add(UART_DR_OFFSET) as *mut u32;
         unsafe {
             core::arch::asm!("dmb sy", options(nostack, preserves_flags));
             core::ptr::write_volatile(dr, byte as u32);
@@ -62,7 +70,7 @@ impl SerialPort {
         if (self.read_flags() & UART_FR_RXFE) != 0 {
             return None;
         }
-        let dr = (self.base_addr + UART_DR_OFFSET) as *const u32;
+        let dr = self.base_addr.saturating_add(UART_DR_OFFSET) as *const u32;
         Some(unsafe {
             let val = core::ptr::read_volatile(dr);
             core::arch::asm!("dmb sy", options(nostack, preserves_flags));
