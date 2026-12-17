@@ -12,7 +12,7 @@ QEMU_KERNEL ?= build/kernel.bin
 
 export TARGET RUST_TARGET
 
-.PHONY: all check build clean audit run run-elf
+.PHONY: all check build clean run run-elf
 
 all: build
 
@@ -24,9 +24,6 @@ build:
 
 clean:
 	@bash scripts/clean.sh
-
-audit:
-	@bash scripts/audit.sh
 
 run: build
 	@qemu-system-aarch64 -M $(QEMU_MACHINE) -cpu $(QEMU_CPU) -nographic -kernel $(QEMU_KERNEL)

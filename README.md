@@ -1,20 +1,25 @@
 # CustomKernel_Lavender
 
-Núcleo experimental propio escrito desde cero en **Rust (`no_std`)**, **C++ (*freestanding*)** y **ensamblador ARM64**, diseñado para ser ligero, portable y libre de dependencias de Android.
+Kernel experimental propio para ARM64, desarrollado desde cero con **Rust `no_std`**, **C++ freestanding** y ensamblador ARM64. El proyecto no incorpora ni compila el kernel de LineageOS/Android.
 
-## Estructura del Proyecto
+## Estructura
 
-- `arch/arm64/`: Arranque temprano (`boot.S`) y mapa de memoria (`linker.ld`).
-- `kernel/`: Núcleo principal en Rust (`main.rs`, salida serial `serial.rs`, gestión de memoria `mm.rs`).
-- `hal_cpp/`: Capa de abstracción y perfiles de hardware en C++ sin dependencias pesadas.
-- `targets/`: Perfiles de hardware objetivo (por ejemplo `lavender_sdm660.mk`).
-- `scripts/`: Automatización de verificación, compilación, limpieza y auditoría.
+| Ruta | Contenido |
+|---|---|
+| `arch/arm64/` | Código de arranque, vectores de excepción y linker script |
+| `kernel/` | Núcleo Rust: memoria, MMU, temporizador, GIC y salida serial |
+| `hal_cpp/` | Componentes freestanding en C++ |
+| `targets/` | Perfil del dispositivo Lavender / Snapdragon 660 |
+| `scripts/` | Comprobación del entorno, compilación y limpieza |
+| `Makefile` | Punto de entrada para las tareas habituales |
 
-## Comandos Rápidos
+## Comandos
 
 ```bash
-make check   # Verifica herramientas instaladas (rustc, cargo, toolchain ARM64, QEMU)
-make build   # Compila ensamblador, C++ y Rust y genera build/kernel.elf y build/kernel.bin
-make run     # Compila y arranca el kernel en QEMU (ARM64)
-make clean   # Limpia artefactos de compilación
-make audit   # Ejecuta una auditoría local en build/audit.log
+make check   # Comprueba las herramientas disponibles
+make build   # Compila el kernel propio en build/
+make run     # Ejecuta el kernel en QEMU ARM64
+make clean   # Elimina artefactos generados
+```
+
+`make run` usa la máquina virtual `virt` de QEMU por defecto. El perfil Lavender describe el dispositivo objetivo; el arranque en hardware real todavía requiere adaptación y validación específicas.

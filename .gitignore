@@ -9,10 +9,6 @@ kernel/target/
 *.a
 *.so
 
-# Cachés y descargas temporales de scripts
-.lavender_*
-kernel-source/
-
 # Logs y reportes locales
 *.log
 
