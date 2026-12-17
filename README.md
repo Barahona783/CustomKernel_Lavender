@@ -12,6 +12,8 @@ Kernel experimental propio para ARM64, desarrollado desde cero con **Rust `no_st
 | `targets/` | Perfil del dispositivo Lavender / Snapdragon 660 |
 | `scripts/` | Comprobación del entorno, compilación y limpieza |
 | `Makefile` | Punto de entrada para las tareas habituales |
+| `CONTRIBUTING.md` | Guía para preparar el entorno y comenzar cambios |
+| `SECURITY-REVIEW.md` | Informe de revisión y riesgos de validación |
 
 ## Comandos
 
