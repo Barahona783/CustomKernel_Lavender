@@ -3,15 +3,45 @@
 # Proceso Init Personalizado - Lavender
 # ==========================================
 
+set -eu
+
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 
 # 1. Montar los sistemas de archivos virtuales del kernel
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
-mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc 2>/dev/null || true
+mount -t sysfs sysfs /sys 2>/dev/null || true
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 
 echo "[*] ¡El kernel ha cedido el control al espacio de usuario!"
 echo "[*] Sistema operativo propio inicializado correctamente."
 
-# 2. Abrir shell interactiva de control
-exec /bin/sh
+# 2. Abrir shell interactiva solo si se solicita explícitamente
+allow_shell=0
+
+case "${LAVENDER_SHELL:-}" in
+    1|true|TRUE|yes|YES)
+        allow_shell=1
+        ;;
+esac
+
+if [ -r /proc/cmdline ]; then
+    while IFS= read -r token; do
+        case "$token" in
+            lavender.shell=1)
+                allow_shell=1
+                ;;
+        esac
+    done <<EOF
+$(tr ' ' '\n' < /proc/cmdline)
+EOF
+fi
+
+if [ "$allow_shell" -eq 1 ] && [ -x /bin/sh ]; then
+    echo "[*] Shell interactiva habilitada explícitamente."
+    exec /bin/sh
+fi
+
+echo "[!] Shell root deshabilitada por defecto (use LAVENDER_SHELL=1 o lavender.shell=1)."
+while true; do
+    sleep 1
+done

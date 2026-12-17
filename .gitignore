@@ -9,10 +9,19 @@ kernel/target/
 *.a
 *.so
 
+# Cachés y descargas temporales de scripts
+.lavender_*
+kernel-source/
+
 # Logs y reportes locales
 *.log
 
-# Credenciales o llaves privadas
+# Credenciales, llaves y archivos sensibles
 *.pem
 *.key
+*.p12
+*.pfx
 id_rsa
+id_ed25519
+.env
+.env.*
