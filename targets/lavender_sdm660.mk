@@ -1,4 +1,4 @@
-# Perfil de objetivo: Redmi Note 7 (lavender) - ARM64 / SDM660[span_9](start_span)[span_9](end_span)[span_10](start_span)[span_10](end_span)[span_11](start_span)[span_11](end_span)
+# Perfil objetivo: Redmi Note 7 (lavender), ARM64 / SDM660
 TARGET_NAME      := lavender
 TARGET_ARCH      := arm64
 TARGET_SUBARCH   := arm64
