@@ -1,6 +1,7 @@
 use core::fmt::{self, Write};
 
 /// Dirección base por defecto para pruebas UART en ARM64 (ajustable según plataforma).
+#[allow(dead_code)]
 pub const DEFAULT_UART_BASE: usize = 0x0900_0000;
 
 /// Offsets estándar para UART tipo PL011.
@@ -97,7 +98,11 @@ impl Write for SerialPort {
     }
 }
 
+#[allow(dead_code)]
 pub fn print_boot_banner() {
     let mut uart = SerialPort::new(DEFAULT_UART_BASE);
-    let _ = writeln!(uart, "[CustomKernel_Lavender] Núcleo Rust iniciado correctamente.");
+    let _ = writeln!(
+        uart,
+        "[CustomKernel_Lavender] Núcleo Rust iniciado correctamente."
+    );
 }

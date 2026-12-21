@@ -16,8 +16,8 @@ const DESC_SH_OUTER: u64 = 0b10 << 8;
 const MAIR_ATTR_NORMAL_WB_IDX: u64 = 0;
 const MAIR_ATTR_DEVICE_NGNRE_IDX: u64 = 1;
 
-const MAIR_VALUE: u64 = (0xFF << (MAIR_ATTR_NORMAL_WB_IDX * 8))
-    | (0x00 << (MAIR_ATTR_DEVICE_NGNRE_IDX * 8));
+const MAIR_VALUE: u64 =
+    (0xFF << (MAIR_ATTR_NORMAL_WB_IDX * 8)) | (0x00 << (MAIR_ATTR_DEVICE_NGNRE_IDX * 8));
 
 // Bits de TCR_EL1 para VA de 48 bits (48 - 48 = 0 en T0SZ) y gránulo de 4KB (TG0 = 0b00)
 const TCR_T0SZ_48BIT: u64 = 16;
@@ -80,15 +80,15 @@ impl MmuController {
         is_device: bool,
         allocator: &mut BitmapPageAllocator,
     ) -> Result<(), &'static str> {
-        let pud_idx = (va >> 30) & 0x1FF;
-        let pmd_idx = (va >> 21) & 0x1FF;
-
+        let pgd_idx = (va >> 39) & 0x1FF;
         let pud_pa = self
-            .get_or_create_table(pgd_pa, pud_idx, allocator)
+            .get_or_create_table(pgd_pa, pgd_idx, allocator)
             .ok_or("sin memoria para tabla PUD")?;
+        let pud_idx = (va >> 30) & 0x1FF;
         let pmd_pa = self
-            .get_or_create_table(pud_pa, pmd_idx, allocator)
+            .get_or_create_table(pud_pa, pud_idx, allocator)
             .ok_or("sin memoria para tabla PMD")?;
+        let pmd_idx = (va >> 21) & 0x1FF;
 
         let attr_idx = if is_device {
             MAIR_ATTR_DEVICE_NGNRE_IDX
@@ -102,12 +102,8 @@ impl MmuController {
         };
 
         let block_pa = (pa as u64) & 0x0000_FFFF_FFE0_0000;
-        let desc = block_pa
-            | (attr_idx << 2)
-            | shareability
-            | DESC_AF
-            | DESC_TYPE_BLOCK
-            | DESC_VALID;
+        let desc =
+            block_pa | (attr_idx << 2) | shareability | DESC_AF | DESC_TYPE_BLOCK | DESC_VALID;
 
         let pmd_entries = pmd_pa as *mut u64;
         *pmd_entries.add(pmd_idx) = desc;

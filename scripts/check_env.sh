@@ -4,6 +4,17 @@ set -euo pipefail
 echo "[*] Verificando herramientas de desarrollo ARM64 para CustomKernel_Lavender..."
 
 RUST_TARGET="${RUST_TARGET:-aarch64-unknown-none}"
+BOARD_PROFILE="${BOARD_PROFILE:-virt}"
+
+case "$BOARD_PROFILE" in
+    virt | lavender)
+        echo "[✔] Perfil de placa válido: $BOARD_PROFILE"
+        ;;
+    *)
+        echo "[✘] BOARD_PROFILE inválido: $BOARD_PROFILE (use virt o lavender)."
+        exit 1
+        ;;
+esac
 
 is_aarch64_tool() {
     local cmd="$1"

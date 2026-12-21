@@ -2,10 +2,15 @@
 name = "lavender_kernel"
 version = "0.1.0"
 edition = "2021"
+autobins = false
 
 [lib]
 path = "src/main.rs"
 crate-type = ["staticlib"]
+
+[features]
+default = []
+board-lavender = []
 
 [profile.dev]
 panic = "abort"

@@ -1,12 +1,17 @@
 #![no_std]
 #![no_main]
 
+mod board;
+mod console;
+mod fb;
 mod gic;
 mod mm;
 mod mmu;
 mod serial;
 mod timer;
 
+use board::active_board;
+use console::{KernelSnapshot, SerialConsole};
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::slice;
@@ -15,11 +20,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use gic::{unmask_el1_irq, GicController, GICV2_CPU_BASE, GICV2_DIST_BASE, TIMER_PHYS_EL1_IRQ};
 use mm::{align_up, BitmapPageAllocator, EarlyAllocator, KernelHeap, PAGE_SIZE};
 use mmu::{page_size, MmuController};
-use serial::{print_boot_banner, SerialPort, DEFAULT_UART_BASE};
+use serial::SerialPort;
 use timer::ArmTimer;
-
-const DEVICE_MMIO_START: usize = 0x0800_0000;
-const DEVICE_MMIO_END: usize = 0x0A00_0000;
 
 static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 static GIC: GicController = GicController::new_v2(GICV2_DIST_BASE, GICV2_CPU_BASE);
@@ -40,8 +42,8 @@ extern "C" {
 }
 
 fn early_uart_putc(byte: u8) {
+    let dr = active_board().uart_base as *mut u32;
     unsafe {
-        let dr = DEFAULT_UART_BASE as *mut u32;
         core::arch::asm!("dmb sy", options(nostack, preserves_flags));
         core::ptr::write_volatile(dr, byte as u32);
         core::arch::asm!("dsb sy", options(nostack, preserves_flags));
@@ -53,7 +55,7 @@ fn try_log_uart(line: &str) {
         .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_ok()
     {
-        let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+        let mut uart = SerialPort::new(active_board().uart_base);
         let _ = writeln!(uart, "{}", line);
         UART_BUSY.store(false, Ordering::Release);
     }
@@ -86,11 +88,15 @@ fn decode_esr_ec(esr: u64) -> (u64, u64, &'static str) {
 
 #[no_mangle]
 pub extern "C" fn kernel_main() -> ! {
+    let board = active_board();
     early_uart_putc(b'K');
 
-    print_boot_banner();
-
-    let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+    let mut uart = SerialPort::new(board.uart_base);
+    let _ = writeln!(
+        uart,
+        "[CustomKernel_Lavender] Núcleo Rust iniciado correctamente."
+    );
+    let _ = writeln!(uart, "[board] Perfil activo: {}", board.name);
     let _ = writeln!(uart, "[dbg] 1/3 Antes de init_exception_vectors()");
 
     unsafe {
@@ -98,7 +104,10 @@ pub extern "C" fn kernel_main() -> ! {
         core::arch::asm!("isb", options(nostack, preserves_flags));
     }
 
-    let _ = writeln!(uart, "[dbg] 2/3 Despues de init_exception_vectors(), antes de hal_cpp");
+    let _ = writeln!(
+        uart,
+        "[dbg] 2/3 Despues de init_exception_vectors(), antes de hal_cpp"
+    );
 
     let name_ptr = unsafe { lavender_hal_device_name() };
     let _ = writeln!(uart, "[dbg] 2a lavender_hal_device_name() ok");
@@ -117,27 +126,32 @@ pub extern "C" fn kernel_main() -> ! {
     let _ = writeln!(
         uart,
         "[hal_cpp] Dispositivo: {} | Arquitectura: {}",
-        device_name,
-        device_arch
+        device_name, device_arch
     );
 
     let kernel_end_addr = unsafe { &__kernel_end as *const u8 as usize };
+    let allocator_start = kernel_end_addr.max(board.memory_start);
+    let early_end = allocator_start
+        .checked_add(16 * 1024 * 1024)
+        .unwrap_or(board.memory_end)
+        .min(board.memory_end);
 
     let cpp_page_sz = unsafe { lavender_hal_page_size() };
-    let _ = writeln!(uart, "[dbg] 2e lavender_hal_page_size()=0x{:x}", cpp_page_sz);
+    let _ = writeln!(
+        uart,
+        "[dbg] 2e lavender_hal_page_size()=0x{:x}",
+        cpp_page_sz
+    );
 
     let aligned_demo = unsafe { lavender_hal_align_up(kernel_end_addr, cpp_page_sz) };
     let is_al = unsafe { lavender_hal_is_aligned(aligned_demo, cpp_page_sz) };
     let _ = writeln!(
         uart,
         "[hal_cpp] PageSz=0x{:x} | align_up(0x{:x})=0x{:x} | aligned={}",
-        cpp_page_sz,
-        kernel_end_addr,
-        aligned_demo,
-        is_al
+        cpp_page_sz, kernel_end_addr, aligned_demo, is_al
     );
 
-    let mut allocator = EarlyAllocator::new(kernel_end_addr, kernel_end_addr + (16 * 1024 * 1024));
+    let mut allocator = EarlyAllocator::new(allocator_start, early_end.max(allocator_start));
 
     if let Some(page_addr) = allocator.alloc_pages(2) {
         let _ = writeln!(
@@ -150,9 +164,18 @@ pub extern "C" fn kernel_main() -> ! {
         let _ = writeln!(uart, "[mm] Error al reservar páginas iniciales.");
     }
 
-    let pool_start = align_up(kernel_end_addr + (16 * 1024 * 1024), PAGE_SIZE);
-    let pool_end = pool_start + (8 * 1024 * 1024);
+    let pool_start = align_up(early_end.max(allocator_start), PAGE_SIZE);
+    let pool_end = pool_start
+        .checked_add(8 * 1024 * 1024)
+        .unwrap_or(board.memory_end)
+        .min(board.memory_end);
 
+    let mut snapshot_free_pages = 0;
+    let mut snapshot_total_pages = 0;
+    let mut snapshot_heap_used_bytes = 0;
+    let mut snapshot_heap_pages = 0;
+    let mut snapshot_mmu_active = false;
+    let mut snapshot_pgd_address = 0;
     if let Some(mut bmp_alloc) = unsafe { BitmapPageAllocator::new(pool_start, pool_end) } {
         let p1 = bmp_alloc.alloc_pages(4);
         let p1_addr = p1.unwrap_or(0);
@@ -190,6 +213,8 @@ pub extern "C" fn kernel_main() -> ! {
             heap.allocated_pages_count()
         );
         heap.reset(&mut bmp_alloc);
+        snapshot_heap_used_bytes = heap.used_bytes();
+        snapshot_heap_pages = heap.allocated_pages_count();
         let _ = writeln!(
             uart,
             "[heap] Reset aplicado | Libres ahora: 0x{:x}/0x{:x}",
@@ -198,15 +223,24 @@ pub extern "C" fn kernel_main() -> ! {
         );
 
         let mut mmu = MmuController::new();
+        let mut mmio_start = board.mmio_start;
+        let mut mmio_end = board.mmio_end;
+        if let Some(framebuffer) = board.framebuffer {
+            let framebuffer_bytes = framebuffer
+                .stride_pixels
+                .checked_mul(framebuffer.height)
+                .and_then(|pixels| pixels.checked_mul(core::mem::size_of::<u32>()));
+            if let Some(end) = framebuffer.base.checked_add(framebuffer_bytes.unwrap_or(0)) {
+                mmio_start = mmio_start.min(framebuffer.base);
+                mmio_end = mmio_end.max(end);
+            }
+        }
         match unsafe {
-            mmu.init_identity_2mb(
-                &mut bmp_alloc,
-                512 * 1024 * 1024,
-                DEVICE_MMIO_START,
-                DEVICE_MMIO_END,
-            )
+            mmu.init_identity_2mb(&mut bmp_alloc, board.memory_end, mmio_start, mmio_end)
         } {
             Ok(()) => {
+                snapshot_mmu_active = mmu.is_active();
+                snapshot_pgd_address = mmu.pgd_address();
                 let _ = writeln!(
                     uart,
                     "[mmu] Activa={} | PGD=0x{:x} | PageSz=0x{:x} | Libres=0x{:x}/0x{:x}",
@@ -216,11 +250,18 @@ pub extern "C" fn kernel_main() -> ! {
                     bmp_alloc.free_pages_count(),
                     bmp_alloc.total_pages()
                 );
+                if let Some(framebuffer) = board.framebuffer {
+                    let mut fb = fb::Framebuffer::new(framebuffer);
+                    fb.clear(0);
+                    fb.draw_boot_bars();
+                }
             }
             Err(msg) => {
                 let _ = writeln!(uart, "[mmu] Error: {}", msg);
             }
         }
+        snapshot_free_pages = bmp_alloc.free_pages_count();
+        snapshot_total_pages = bmp_alloc.total_pages();
     } else {
         let _ = writeln!(uart, "[mm-bmp] Error al inicializar BitmapPageAllocator.");
     }
@@ -244,7 +285,24 @@ pub extern "C" fn kernel_main() -> ! {
         TIMER_PHYS_EL1_IRQ
     );
 
+    let snapshot = KernelSnapshot {
+        board,
+        device_name,
+        device_arch,
+        memory_start: board.memory_start,
+        memory_end: board.memory_end,
+        free_pages: snapshot_free_pages,
+        total_pages: snapshot_total_pages,
+        heap_used_bytes: snapshot_heap_used_bytes,
+        heap_pages: snapshot_heap_pages,
+        mmu_active: snapshot_mmu_active,
+        pgd_address: snapshot_pgd_address,
+    };
+    let mut console = SerialConsole::new(board.uart_base);
+    console.print_prompt();
+
     loop {
+        console.poll(&TIMER_TICKS, &snapshot);
         unsafe {
             core::arch::asm!("wfe", options(nomem, nostack, preserves_flags));
         }
@@ -282,17 +340,11 @@ pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
         .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_ok()
     {
-        let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+        let mut uart = SerialPort::new(active_board().uart_base);
         let _ = writeln!(
             uart,
             "[exc] {} (code=0x{:x}) ESR_EL1=0x{:x} [EC=0x{:x} ({}) ISS=0x{:x}] ELR_EL1=0x{:x}",
-            label,
-            kind,
-            esr,
-            ec,
-            reason,
-            iss,
-            elr
+            label, kind, esr, ec, reason, iss, elr
         );
         UART_BUSY.store(false, Ordering::Release);
     }
@@ -309,7 +361,7 @@ pub extern "C" fn arm64_exception_handler(kind: u64, esr: u64, elr: u64) {
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     UART_BUSY.store(false, Ordering::Release);
-    let mut uart = SerialPort::new(DEFAULT_UART_BASE);
+    let mut uart = SerialPort::new(active_board().uart_base);
     let _ = writeln!(uart, "[PANIC] {}", info);
     loop {
         unsafe {
@@ -319,34 +371,49 @@ fn panic(info: &PanicInfo) -> ! {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn memcpy(dest: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memcpy(
+    dest: *mut core::ffi::c_void,
+    src: *const core::ffi::c_void,
+    n: usize,
+) -> *mut core::ffi::c_void {
     if dest.is_null() || src.is_null() || n == 0 {
         return dest;
     }
+    let dest = dest as *mut u8;
+    let src = src as *const u8;
     let mut i = 0;
     while i < n {
         *dest.add(i) = *src.add(i);
         i += 1;
     }
-    dest
+    dest as *mut core::ffi::c_void
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn memset(s: *mut u8, c: i32, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memset(
+    s: *mut core::ffi::c_void,
+    c: i32,
+    n: usize,
+) -> *mut core::ffi::c_void {
     if s.is_null() || n == 0 {
         return s;
     }
+    let s = s as *mut u8;
     let byte = c as u8;
     let mut i = 0;
     while i < n {
         *s.add(i) = byte;
         i += 1;
     }
-    s
+    s as *mut core::ffi::c_void
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
+pub unsafe extern "C" fn memcmp(
+    s1: *const core::ffi::c_void,
+    s2: *const core::ffi::c_void,
+    n: usize,
+) -> i32 {
     if n == 0 || s1 == s2 {
         return 0;
     }
@@ -356,6 +423,8 @@ pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
     if s2.is_null() {
         return 1;
     }
+    let s1 = s1 as *const u8;
+    let s2 = s2 as *const u8;
     let mut i = 0;
     while i < n {
         let a = *s1.add(i);
@@ -369,7 +438,11 @@ pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn bcmp(s1: *const u8, s2: *const u8, n: usize) -> i32 {
+pub unsafe extern "C" fn bcmp(
+    s1: *const core::ffi::c_void,
+    s2: *const core::ffi::c_void,
+    n: usize,
+) -> i32 {
     memcmp(s1, s2, n)
 }
 
