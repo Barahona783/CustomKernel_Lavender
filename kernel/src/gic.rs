@@ -16,6 +16,7 @@ const GICD_CTLR: usize = 0x0000;
 #[allow(dead_code)]
 const GICD_TYPER: usize = 0x0004;
 const GICD_ISENABLER0: usize = 0x0100;
+const GICD_ICENABLER0: usize = 0x0180;
 const GICD_IPRIORITYR0: usize = 0x0400;
 
 // Offsets clave de GICv2 CPU Interface (GICC)
@@ -28,6 +29,7 @@ const GICC_EOIR: usize = 0x0010;
 const GICR_WAKER: usize = 0x0014;
 const GICR_SGI_BASE: usize = 0x1_0000;
 const GICR_ISENABLER0: usize = GICR_SGI_BASE + 0x0100;
+const GICR_ICENABLER0: usize = GICR_SGI_BASE + 0x0180;
 const GICR_IPRIORITYR0: usize = GICR_SGI_BASE + 0x0400;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -42,6 +44,8 @@ pub struct GicController {
     dist_base: usize,
     cpu_or_redist_base: usize,
 }
+
+unsafe impl Sync for GicController {}
 
 impl GicController {
     /// Crea un controlador configurado para GICv2 (MMIO en Distributor y CPU interface).
@@ -118,13 +122,14 @@ impl GicController {
                 write_volatile(gicd_ctlr, cur_d | 0x3);
 
                 // Configura prioridad mínima y habilita Group 1 en ICC sysregs
+                let pmr: u64 = 0xFF;
+                let group_enable: u64 = 0x1;
                 core::arch::asm!(
-                    "mov x0, #0xff",
-                    "msr icc_pmr_el1, x0",
-                    "mov x0, #0x1",
-                    "msr icc_igrpen1_el1, x0",
+                    "msr icc_pmr_el1, {pmr}",
+                    "msr icc_igrpen1_el1, {group_enable}",
                     "isb",
-                    out("x0") _,
+                    pmr = in(reg) pmr,
+                    group_enable = in(reg) group_enable,
                     options(nostack, preserves_flags)
                 );
             }
@@ -165,6 +170,26 @@ impl GicController {
                     let cur = read_volatile(en_ptr);
                     write_volatile(en_ptr, cur | bit_mask);
                 }
+            }
+        }
+    }
+
+    pub unsafe fn disable_irq(&self, irq: u32) {
+        let reg_idx = (irq / 32) as usize;
+        let bit_mask: u32 = 1 << (irq % 32);
+        match self.version {
+            GicVersion::V2 => {
+                let disable_ptr = (self.dist_base + GICD_ICENABLER0 + reg_idx * 4) as *mut u32;
+                write_volatile(disable_ptr, bit_mask);
+            }
+            GicVersion::V3 => {
+                let disable_base = if irq < 32 {
+                    self.cpu_or_redist_base + GICR_ICENABLER0
+                } else {
+                    self.dist_base + GICD_ICENABLER0
+                };
+                let disable_ptr = (disable_base + reg_idx * 4) as *mut u32;
+                write_volatile(disable_ptr, bit_mask);
             }
         }
     }

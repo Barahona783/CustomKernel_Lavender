@@ -7,6 +7,10 @@ edition = "2021"
 path = "src/main.rs"
 crate-type = ["staticlib"]
 
+[features]
+default = []
+board-lavender = []
+
 [profile.dev]
 panic = "abort"
 

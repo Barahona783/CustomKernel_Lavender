@@ -52,6 +52,7 @@ if [ -z "$CC" ] || [ -z "$CXX" ] || [ -z "$LD" ] || [ -z "$OBJCOPY" ]; then
 fi
 
 TARGET_TRIPLE="${RUST_TARGET:-aarch64-unknown-none}"
+BOARD_PROFILE="${BOARD_PROFILE:-virt}"
 case "$TARGET_TRIPLE" in
     aarch64-* | arm64_32-*)
         ;;
@@ -59,6 +60,19 @@ case "$TARGET_TRIPLE" in
         echo "[✘] TARGET_TRIPLE inválido para ARM64: $TARGET_TRIPLE"
         exit 1
         ;;
+esac
+
+case "$BOARD_PROFILE" in
+virt)
+    BOARD_FEATURES=()
+    ;;
+lavender)
+    BOARD_FEATURES=(--features board-lavender)
+    ;;
+*)
+    echo "[✘] BOARD_PROFILE inválido: $BOARD_PROFILE (use virt o lavender)."
+    exit 1
+    ;;
 esac
 
 if ! rustc --print target-list | grep -qx "$TARGET_TRIPLE"; then
@@ -86,6 +100,7 @@ RUSTC_BOOTSTRAP=1 cargo rustc --manifest-path "$KERNEL_DIR/Cargo.toml" \
     --release \
     --lib \
     --crate-type staticlib \
+    "${BOARD_FEATURES[@]}" \
     -- -C link-arg=-nostdlib
 
 REL_DIR="$KERNEL_DIR/target/$TARGET_TRIPLE/release"

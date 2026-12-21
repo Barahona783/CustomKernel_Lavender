@@ -9,10 +9,11 @@ RUST_TARGET ?= aarch64-unknown-none
 QEMU_MACHINE ?= virt
 QEMU_CPU ?= cortex-a57
 QEMU_KERNEL ?= build/kernel.bin
+BOARD_PROFILE ?= virt
 
-export TARGET RUST_TARGET
+export TARGET RUST_TARGET BOARD_PROFILE
 
-.PHONY: all check build clean run run-elf
+.PHONY: all check build build-lavender clean run run-elf
 
 all: build
 
@@ -21,6 +22,9 @@ check:
 
 build:
 	@bash scripts/build.sh
+
+build-lavender:
+	@$(MAKE) BOARD_PROFILE=lavender build
 
 clean:
 	@bash scripts/clean.sh
