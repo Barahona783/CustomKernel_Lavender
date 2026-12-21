@@ -1,4 +1,5 @@
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum BoardId {
     Virt,
     Lavender,
@@ -24,6 +25,7 @@ pub struct BoardConfig {
     pub framebuffer: Option<FramebufferConfig>,
 }
 
+#[allow(dead_code)]
 pub const VIRT_BOARD: BoardConfig = BoardConfig {
     id: BoardId::Virt,
     name: "virt",
@@ -35,6 +37,7 @@ pub const VIRT_BOARD: BoardConfig = BoardConfig {
     framebuffer: None,
 };
 
+#[allow(dead_code)]
 pub const LAVENDER_BOARD_PROFILE: BoardConfig = BoardConfig {
     id: BoardId::Lavender,
     name: "lavender",

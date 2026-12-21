@@ -20,6 +20,7 @@ Kernel experimental propio para ARM64, desarrollado desde cero con **Rust `no_st
 ```bash
 make check   # Comprueba las herramientas disponibles
 make build   # Compila el kernel propio en build/
+make build-lavender # Compila el perfil board-lavender
 make run     # Ejecuta el kernel en QEMU ARM64
 make clean   # Elimina artefactos generados
 ```

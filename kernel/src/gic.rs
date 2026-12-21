@@ -16,6 +16,7 @@ const GICD_CTLR: usize = 0x0000;
 #[allow(dead_code)]
 const GICD_TYPER: usize = 0x0004;
 const GICD_ISENABLER0: usize = 0x0100;
+#[allow(dead_code)]
 const GICD_ICENABLER0: usize = 0x0180;
 const GICD_IPRIORITYR0: usize = 0x0400;
 
@@ -29,6 +30,7 @@ const GICC_EOIR: usize = 0x0010;
 const GICR_WAKER: usize = 0x0014;
 const GICR_SGI_BASE: usize = 0x1_0000;
 const GICR_ISENABLER0: usize = GICR_SGI_BASE + 0x0100;
+#[allow(dead_code)]
 const GICR_ICENABLER0: usize = GICR_SGI_BASE + 0x0180;
 const GICR_IPRIORITYR0: usize = GICR_SGI_BASE + 0x0400;
 
@@ -174,6 +176,7 @@ impl GicController {
         }
     }
 
+    #[allow(dead_code)]
     pub unsafe fn disable_irq(&self, irq: u32) {
         let reg_idx = (irq / 32) as usize;
         let bit_mask: u32 = 1 << (irq % 32);
@@ -241,19 +244,11 @@ impl GicController {
 
 /// Desenmascara las interrupciones IRQ en EL1 (`DAIF.I = 0`).
 pub unsafe fn unmask_el1_irq() {
-    core::arch::asm!(
-        "msr daifclr, #2",
-        "isb",
-        options(nostack, preserves_flags)
-    );
+    core::arch::asm!("msr daifclr, #2", "isb", options(nostack, preserves_flags));
 }
 
 /// Enmascara las interrupciones IRQ en EL1 (`DAIF.I = 1`).
 #[allow(dead_code)]
 pub unsafe fn mask_el1_irq() {
-    core::arch::asm!(
-        "msr daifset, #2",
-        "isb",
-        options(nostack, preserves_flags)
-    );
+    core::arch::asm!("msr daifset, #2", "isb", options(nostack, preserves_flags));
 }

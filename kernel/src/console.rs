@@ -38,8 +38,12 @@ impl SerialConsole {
         let _ = self.uart.write_str("kernel> ");
     }
 
+    pub fn try_read_byte(&self) -> Option<u8> {
+        self.uart.try_read_byte()
+    }
+
     pub fn poll(&mut self, ticks: &AtomicU64, snapshot: &KernelSnapshot<'_>) {
-        while let Some(byte) = self.uart.try_read_byte() {
+        while let Some(byte) = self.try_read_byte() {
             if self.skip_lf {
                 self.skip_lf = false;
                 if byte == b'\n' {
@@ -75,7 +79,7 @@ impl SerialConsole {
         self.print_prompt();
     }
 
-    fn dispatch(&mut self, ticks: &AtomicU64, snapshot: &KernelSnapshot<'_>) {
+    pub fn dispatch(&mut self, ticks: &AtomicU64, snapshot: &KernelSnapshot<'_>) {
         let command = core::str::from_utf8(&self.line[..self.len]).unwrap_or("");
         match command.trim() {
             "help" => {
